@@ -8,8 +8,7 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.argenprop.com"
 # Order by most recent (orden-masnuevos) to get newest listings first
-# SEARCH_BASE = "https://www.argenprop.com/departamentos/alquiler/la-plata--orden-masnuevos"
-SEARCH_BASE = "https://www.argenprop.com/departamentos/alquiler/la-plata?orden-masnuevos"
+SEARCH_BASE = "https://www.argenprop.com/cocheras/alquiler/la-plata?orden-masnuevos"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
@@ -57,7 +56,7 @@ def parse_rooms(text):
     """
     Parse number of rooms from text.
     Looks for patterns like '2 amb', '3 ambientes', '2 dorm', '1 dormitorio'
-    
+
     Since listings show dormitorios (bedrooms), we convert:
     - 1 dorm = 2 ambientes (1 bedroom + living)
     - 2 dorm = 3 ambientes (2 bedrooms + living)
@@ -67,15 +66,91 @@ def parse_rooms(text):
     match = re.search(r'(\d+)\s*amb(?:iente)?s?', text.lower())
     if match:
         return int(match.group(1))
-    
+
     # Try dormitorios/dorm (bedrooms)
     match = re.search(r'(\d+)\s*dorm(?:itorio)?s?', text.lower())
     if match:
         bedrooms = int(match.group(1))
         # Convert bedrooms to ambientes: bedrooms + 1 (for living room)
         return bedrooms + 1
-    
+
     return None
+
+def parse_m2(text):
+    """
+    Parse surface area (m2) from text.
+    Looks for patterns like '45 m²', '45m2', '45 m2', '45 mts'
+    """
+    patterns = [
+        r'(\d+)\s*m[²2]',           # 45 m², 45m2, 45 m2
+        r'(\d+)\s*mts?\.?(?:\s|$)',  # 45 mts, 45 mt
+        r'(\d+)\s*metros?',          # 45 metros
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, text.lower())
+        if match:
+            try:
+                m2 = int(match.group(1))
+                if 10 <= m2 <= 500:
+                    return m2
+            except ValueError:
+                pass
+
+    return None
+
+
+def extract_address(text):
+    """
+    Extract address from listing text.
+
+    Handles La Plata style addresses like:
+    - "60/ 4 y 5" -> "60/ 4 y 5"
+    - "3 Nº 246 E/ 36 y 37" -> "3 Nº 246 E/ 36 y 37"
+    - "40 e/ 14 y 15" -> "40 e/ 14 y 15"
+    """
+    if not text:
+        return ""
+
+    # Normalize common variations
+    normalized = text.replace('°', '°').replace('º', '°').replace('Nº', 'N°').replace('nº', 'n°')
+
+    # Patterns ordered from most specific to least specific
+    patterns = [
+        # Street with entre calles + door number at end
+        # "53 e/ 4 y 5 400", "60 entre 4 y 5 1234"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3}\s+\d{3,4})',
+
+        # Full address: street + N°/number + entre calles (requires N°/Nro/N/n indicator)
+        r'(\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with number (requires N°/Nro/N/n indicator)
+        r'((?:calle\s*)?\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4}(?:\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})?)',
+
+        # Street slash format: "60/ 4 y 5"
+        r'(\d{1,3}\s*/\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with entre calles
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Two streets intersection
+        r'(\d{1,3}\s+y\s+\d{1,3})',
+
+        # Calle or Avenida with number
+        r'((?:calle|av\.?|avenida)\s*\d{1,3}[^,\n]{0,30})',
+
+        # Diagonal streets
+        r'(diagonal\s*\d{1,3}[^,\n]{0,30})',
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, normalized, re.I)
+        if match:
+            result = match.group(1).strip()
+            result = re.sub(r'\s+', ' ', result)
+            return result[:80]
+
+    return ""
 
 def scrape_argenprop(max_pages=1, delay=2, max_retries=3):
     """
@@ -114,7 +189,7 @@ def scrape_argenprop(max_pages=1, delay=2, max_retries=3):
             break
 
         try:
-            soup = BeautifulSoup(r.text, "lxml")
+            soup = BeautifulSoup(r.text, "html.parser")
             cards = soup.select("div.listing__item")
 
             if not cards:
@@ -133,9 +208,13 @@ def scrape_argenprop(max_pages=1, delay=2, max_retries=3):
                     link = link_elem["href"]
                     full_url = BASE_URL + link if link.startswith("/") else link
 
-                    # Extract ID from URL (e.g., "18809927" from "...-18809927")
-                    id_match = re.search(r'--(\d+)$', link)
-                    listing_id = id_match.group(1) if id_match else full_url
+                    # Extract ID from URL (e.g., "18809927" from "...--18809927")
+                    id_match = re.search(r'--(\d+)', link)
+                    if id_match:
+                        listing_id = id_match.group(1)
+                    else:
+                        logger.warning(f"Could not extract ID from ArgenProp URL: {link}")
+                        continue  # Skip listings without valid ID
 
                     # Get the price element (contains both rent and expensas)
                     price_elem = card.select_one(".card__price")
@@ -151,21 +230,47 @@ def scrape_argenprop(max_pages=1, delay=2, max_retries=3):
                         logger.warning(f"Could not parse price from: {price_text}")
                         continue
 
-                    # Get full text for rooms
+                    # Get full text for rooms and m2
                     full_text = card.get_text(" ", strip=True)
 
                     # Parse rooms (handles both 'amb' and 'dorm')
                     rooms = parse_rooms(full_text)
 
-                    # Get address
-                    address_elem = card.select_one(".card__address, .card__title--primary")
-                    address = address_elem.get_text(strip=True) if address_elem else ""
+                    # Parse m2
+                    m2 = parse_m2(full_text)
+
+                    # Get address - try multiple selectors and fallback to extraction
+                    address = ""
+                    address_selectors = [
+                        ".card__address",
+                        ".card__title--primary",
+                        ".card__location",
+                        ".listing__address"
+                    ]
+                    for selector in address_selectors:
+                        address_elem = card.select_one(selector)
+                        if address_elem:
+                            addr_text = address_elem.get_text(strip=True)
+                            if addr_text:
+                                address = addr_text
+                                break
+
+                    # If address looks incomplete (too short or missing street number),
+                    # try extracting from full text
+                    if not address or len(address) < 5:
+                        address = extract_address(full_text)
+                    elif not re.search(r'\d{1,3}\s*(?:y|/|e/|entre|N°|n°)', address):
+                        # Address doesn't have typical La Plata street pattern, try extraction
+                        extracted = extract_address(full_text)
+                        if extracted and len(extracted) > len(address):
+                            address = extracted
 
                     listing = {
                         "id": f"argenprop_{listing_id}",
                         "price": price,
                         "rooms": rooms,
                         "expensas": expensas,
+                        "m2": m2,
                         "address": address,
                         "url": full_url,
                         "source": "argenprop"

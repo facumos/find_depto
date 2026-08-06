@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.zonaprop.com.ar"
 # Order by most recent (orden-publicado-descendente) to get newest listings first
-SEARCH_BASE = "https://www.zonaprop.com.ar/departamentos-alquiler-la-plata-orden-publicado-descendente"
+SEARCH_BASE = "https://www.zonaprop.com.ar/cocheras-alquiler-la-plata-orden-publicado-descendente"
 
 
 def parse_price(text):
@@ -57,6 +57,83 @@ def parse_rooms(text):
     return None
 
 
+def parse_m2(text):
+    """
+    Parse surface area (m2) from text.
+    Looks for patterns like '45 m²', '45m2', '45 m2', '45 mts'
+    """
+    patterns = [
+        r'(\d+)\s*m[²2]',           # 45 m², 45m2, 45 m2
+        r'(\d+)\s*mts?\.?(?:\s|$)',  # 45 mts, 45 mt
+        r'(\d+)\s*metros?',          # 45 metros
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, text.lower())
+        if match:
+            try:
+                m2 = int(match.group(1))
+                if 10 <= m2 <= 500:
+                    return m2
+            except ValueError:
+                pass
+
+    return None
+
+
+def extract_address(text):
+    """
+    Extract address from listing text.
+
+    Handles La Plata style addresses like:
+    - "60 n422" -> "60 n422"
+    - "3 Nº 246 E/ 36 y 37" -> "3 Nº 246 E/ 36 y 37"
+    - "40 e/ 14 y 15" -> "40 e/ 14 y 15"
+    """
+    if not text:
+        return ""
+
+    # Normalize common variations
+    normalized = text.replace('°', '°').replace('º', '°').replace('Nº', 'N°').replace('nº', 'n°')
+
+    # Patterns ordered from most specific to least specific
+    patterns = [
+        # Street with entre calles + door number at end
+        # "53 e/ 4 y 5 400", "60 entre 4 y 5 1234"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3}\s+\d{3,4})',
+
+        # Full address with entre calles (requires N°/N/n indicator): "3 Nº 246 E/ 36 y 37"
+        r'(\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with door number: "60 n422", "60 N° 422", "calle 7 N° 123"
+        r'((?:calle\s*)?\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4})',
+
+        # Street slash format: "60/ 4 y 5"
+        r'(\d{1,3}\s*/\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with entre calles: "40 e/ 14 y 15"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Two streets intersection: "7 y 45"
+        r'(\d{1,3}\s+y\s+\d{1,3})',
+
+        # Calle or Avenida with number
+        r'((?:calle|av\.?|avenida)\s*\d{1,3}[^,\n]{0,30})',
+
+        # Diagonal streets
+        r'(diagonal\s*\d{1,3}[^,\n]{0,30})',
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, normalized, re.I)
+        if match:
+            result = match.group(1).strip()
+            result = re.sub(r'\s+', ' ', result)
+            return result[:80]
+
+    return ""
+
+
 def parse_listing_from_text(card_text, url):
     """Parse listing data from card text content."""
     lines = card_text.strip().split('\n')
@@ -65,6 +142,7 @@ def parse_listing_from_text(card_text, url):
     expensas = None
     rooms = None
     address = None
+    m2 = None
 
     for line in lines:
         line = line.strip()
@@ -82,13 +160,28 @@ def parse_listing_from_text(card_text, url):
         if 'amb' in line.lower() and rooms is None:
             rooms = parse_rooms(line)
 
-        # Parse address - look for La Plata or street patterns
+        # Parse m2
+        if m2 is None and ('m²' in line or 'm2' in line.lower() or 'mts' in line.lower()):
+            m2 = parse_m2(line)
+
+        # Parse address - try to extract street pattern from each line
         if address is None and line and not line.startswith('$'):
-            # Address usually contains "La Plata" or street numbers
-            if 'la plata' in line.lower() or re.search(r'\b\d{1,2}\b.*\b\d{1,2}\b', line):
+            extracted = extract_address(line)
+            if extracted:
+                address = extracted
+            # Fallback: check for "La Plata" mention
+            elif 'la plata' in line.lower():
                 address = line
 
-    return price, expensas, rooms, address
+    # If address not found line by line, try full text
+    if not address:
+        address = extract_address(card_text)
+
+    # If m2 not found line by line, try full text
+    if m2 is None:
+        m2 = parse_m2(card_text)
+
+    return price, expensas, rooms, address, m2
 
 
 def _scrape_zonaprop_sync(max_pages, delay):
@@ -137,12 +230,16 @@ def _scrape_zonaprop_sync(max_pages, delay):
                         full_url = BASE_URL + href if href.startswith("/") else href
 
                         # Extract ID from URL (e.g., "58127503" from "...58127503.html")
-                        id_match = re.search(r'-(\d+)\.html', full_url)
-                        listing_id = id_match.group(1) if id_match else full_url
+                        id_match = re.search(r'(\d{6,})\.html', full_url)
+                        if id_match:
+                            listing_id = id_match.group(1)
+                        else:
+                            logger.warning(f"Could not extract ID from ZonaProp URL: {full_url}")
+                            continue  # Skip listings without valid ID
 
                         # Parse from card text
                         card_text = card.inner_text()
-                        price, expensas, rooms, address = parse_listing_from_text(card_text, full_url)
+                        price, expensas, rooms, address, m2 = parse_listing_from_text(card_text, full_url)
 
                         if price is None:
                             continue
@@ -152,6 +249,7 @@ def _scrape_zonaprop_sync(max_pages, delay):
                             "price": price,
                             "rooms": rooms,
                             "expensas": expensas,
+                            "m2": m2,
                             "address": address or "",
                             "url": full_url,
                             "source": "zonaprop"

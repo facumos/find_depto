@@ -14,56 +14,60 @@ class TestEndToEndFlow:
 
     @pytest.fixture
     def mock_listings(self):
-        """Sample listings as would come from the scraper."""
+        """Sample cochera listings as would come from the scraper."""
         return [
             {
-                "id": "https://www.argenprop.com/depto-1",
-                "price": 450000,
-                "rooms": 2,
-                "expensas": 70000,
-                "url": "https://www.argenprop.com/depto-1",
+                "id": "https://www.argenprop.com/cochera-1",
+                "price": 150000,
+                "rooms": None,
+                "expensas": 30000,
+                "address": "39 e/ 5 y 6",
+                "url": "https://www.argenprop.com/cochera-1",
                 "source": "argenprop"
             },
             {
-                "id": "https://www.argenprop.com/depto-2",
+                "id": "https://www.argenprop.com/cochera-2",
                 "price": 800000,  # Too expensive
-                "rooms": 3,
-                "expensas": 90000,
-                "url": "https://www.argenprop.com/depto-2",
+                "rooms": None,
+                "expensas": 30000,
+                "address": "40 e/ 6 y 7",
+                "url": "https://www.argenprop.com/cochera-2",
                 "source": "argenprop"
             },
             {
-                "id": "https://www.argenprop.com/depto-3",
-                "price": 500000,
-                "rooms": 1,  # Too few rooms
-                "expensas": 60000,
-                "url": "https://www.argenprop.com/depto-3",
+                "id": "https://www.argenprop.com/cochera-3",
+                "price": 150000,
+                "rooms": None,
+                "expensas": 20000,
+                "address": "50 y 10",  # Outside the zone
+                "url": "https://www.argenprop.com/cochera-3",
                 "source": "argenprop"
             },
             {
-                "id": "https://www.argenprop.com/depto-4",
-                "price": 550000,
-                "rooms": 3,
+                "id": "https://www.argenprop.com/cochera-4",
+                "price": 150000,
+                "rooms": None,
                 "expensas": 150000,  # Expensas too high
-                "url": "https://www.argenprop.com/depto-4",
+                "address": "40 e/ 6 y 7",
+                "url": "https://www.argenprop.com/cochera-4",
                 "source": "argenprop"
             },
             {
-                "id": "https://www.argenprop.com/depto-5",
-                "price": 480000,
-                "rooms": 2,
-                "expensas": 85000,
-                "url": "https://www.argenprop.com/depto-5",
+                "id": "https://www.argenprop.com/cochera-5",
+                "price": 180000,
+                "rooms": None,
+                "expensas": None,
+                "address": "7 y 41",
+                "url": "https://www.argenprop.com/cochera-5",
                 "source": "argenprop"
             },
         ]
 
     @pytest.fixture
     def criteria(self):
-        """Test criteria matching main.py defaults."""
+        """Test criteria for cocheras."""
         return {
-            "max_price": 600000,
-            "min_rooms": 2,
+            "max_price": 300000,
             "max_expensas": 100000
         }
 
@@ -71,11 +75,11 @@ class TestEndToEndFlow:
         """Test that filtering correctly identifies matching listings."""
         matching = [ap for ap in mock_listings if matches(ap, criteria)]
 
-        # Should match depto-1 and depto-5 only
+        # Should match cochera-1 and cochera-5 only
         assert len(matching) == 2
         urls = {ap["url"] for ap in matching}
-        assert "https://www.argenprop.com/depto-1" in urls
-        assert "https://www.argenprop.com/depto-5" in urls
+        assert "https://www.argenprop.com/cochera-1" in urls
+        assert "https://www.argenprop.com/cochera-5" in urls
 
     def test_deduplication_flow(self, mock_listings, criteria, tmp_path, monkeypatch):
         """Test that already-sent listings are not processed again."""
@@ -83,7 +87,7 @@ class TestEndToEndFlow:
         monkeypatch.setattr(storage, "DB_FILE", db_file)
 
         # Simulate first run - save one listing as already sent
-        already_sent = {"https://www.argenprop.com/depto-1"}
+        already_sent = {"https://www.argenprop.com/cochera-1"}
         save_sent(already_sent)
 
         # Load sent listings
@@ -95,9 +99,9 @@ class TestEndToEndFlow:
             if matches(ap, criteria) and ap["id"] not in sent
         ]
 
-        # Should only get depto-5 (depto-1 was already sent)
+        # Should only get cochera-5 (cochera-1 was already sent)
         assert len(new_matching) == 1
-        assert new_matching[0]["url"] == "https://www.argenprop.com/depto-5"
+        assert new_matching[0]["url"] == "https://www.argenprop.com/cochera-5"
 
     def test_full_check_and_notify_simulation(self, mock_listings, criteria, tmp_path, monkeypatch):
         """Simulate the full check_and_notify flow from main.py."""
@@ -164,16 +168,14 @@ class TestScraperIntegration:
         <html>
         <body>
             <div class="listing__item">
-                <a href="/departamento/depto-1">
+                <a href="/cochera-en-alquiler--10000001">
                     <div class="card__price">$450.000+ $70.000 expensas</div>
                 </a>
-                <span>2 amb</span>
             </div>
             <div class="listing__item">
-                <a href="/departamento/depto-2">
+                <a href="/cochera-en-alquiler--10000002">
                     <div class="card__price">$600.000+ $90.000 expensas</div>
                 </a>
-                <span>3 ambientes</span>
             </div>
         </body>
         </html>
@@ -192,12 +194,10 @@ class TestScraperIntegration:
         # Check first listing
         assert listings[0]["price"] == 450000
         assert listings[0]["expensas"] == 70000
-        assert listings[0]["rooms"] == 2
 
         # Check second listing
         assert listings[1]["price"] == 600000
         assert listings[1]["expensas"] == 90000
-        assert listings[1]["rooms"] == 3
 
 
 class TestNotifierIntegration:
@@ -229,7 +229,6 @@ class TestNotifierIntegration:
         # Verify all info is present
         assert "450.000" in message_text
         assert "70.000" in message_text
-        assert "2 ambientes" in message_text
         assert "https://www.argenprop.com/depto-test" in message_text
-        assert "Nuevo depto" in message_text
+        assert "Nueva cochera" in message_text
         assert "La Plata" in message_text

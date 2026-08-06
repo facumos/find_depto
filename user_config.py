@@ -7,12 +7,13 @@ logger = logging.getLogger(__name__)
 
 CONFIG_FILE = Path("user_configs.json")
 
+# Defaults tuned for cocheras: wide price range, rooms are ignored by filters
 DEFAULT_CONFIG = {
-    "min_price": 100000,
-    "max_price": 500000,
-    "min_rooms": 1,
-    "max_rooms": 3,
-    "max_expensas": 100000
+    "min_price": 0,
+    "max_price": 2000000,
+    "min_rooms": 0,
+    "max_rooms": None,
+    "max_expensas": 500000
 }
 
 

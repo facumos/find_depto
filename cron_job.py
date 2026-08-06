@@ -43,6 +43,7 @@ from scrappers.mercadolibre import scrape_mercadolibre
 from scrappers.inmobusqueda import scrape_inmobusqueda
 from scrappers.browser_manager import close_browser
 from filters import matches
+from address_resolver import resolve_addresses
 from storage import load_sent, save_sent, load_queue, save_queue
 from user_config import get_all_user_ids, get_user_config
 from notifier import send_message
@@ -78,11 +79,9 @@ def main():
         return 1
 
     try:
-        # Load previously sent IDs and queue
+        # Load previously sent IDs
         sent = load_sent()
-        queue = load_queue()
         logger.info(f"Loaded {len(sent)} previously sent listings")
-        logger.info(f"Loaded {len(queue)} apartments in queue")
 
         # Scrape all sources
         logger.info("Scraping all sources...")
@@ -125,66 +124,91 @@ def main():
         user_ids = get_all_user_ids()
         logger.info(f"Processing for {len(user_ids)} users")
 
-        # Priority: New apartments first, then queue (LIFO - newest first)
-        # 1. Send new apartments (up to 2 per source)
-        # 2. Excess new apartments go to FRONT of queue (LIFO)
-        # 3. Old queue items that didn't get sent are discarded (too old)
+        # Load existing queue and combine with new apartments
+        queued_apartments = load_queue()
+        apartments_to_process = new_apartments + queued_apartments
 
-        source_counts = {}
-        to_send = []
-        new_overflow = []  # New apartments that exceed per-source limit
-
-        # Select from NEW apartments (priority)
-        for ap in new_apartments:
-            source_name = ap.get("source", "unknown")
-            current_count = source_counts.get(source_name, 0)
-
-            if current_count >= MAX_LISTINGS_PER_SOURCE:
-                new_overflow.append(ap)
-                continue
-
-            to_send.append(ap)
-            source_counts[source_name] = current_count + 1
-
-        # New queue is ONLY the overflow from new apartments (LIFO - old queue discarded)
-        queue = new_overflow
-
-        if not to_send:
-            logger.info("No apartments to send")
+        if not apartments_to_process:
+            logger.info("No new apartments and queue is empty")
             save_sent(sent)
-            save_queue(queue)
             logger.info("=" * 50)
             return 0
 
-        logger.info(f"Sending {len(to_send)} apartments to {len(user_ids)} users")
+        if new_apartments and queued_apartments:
+            logger.info(f"Processing {len(new_apartments)} new + {len(queued_apartments)} queued apartments")
+        elif new_apartments:
+            logger.info(f"Processing {len(new_apartments)} new apartments")
+        else:
+            logger.info(f"No new apartments - processing {len(queued_apartments)} from queue")
 
-        # Send selected apartments to ALL users
+        # Resolve ambiguous addresses (URL slug / detail page) before filtering,
+        # so out-of-zone listings without a card address don't slip through
+        unresolved = resolve_addresses(apartments_to_process)
+
+        # Detail pages we couldn't read (Cloudflare/network): defer to a later
+        # run instead of judging blind, up to 3 attempts per listing
+        retry_later = []
+        for ap in unresolved:
+            ap["_resolve_attempts"] = ap.get("_resolve_attempts", 0) + 1
+            if ap["_resolve_attempts"] <= 3:
+                retry_later.append(ap)
+        if retry_later:
+            deferred_ids = {ap["id"] for ap in retry_later}
+            apartments_to_process = [ap for ap in apartments_to_process
+                                     if ap["id"] not in deferred_ids]
+            logger.info(f"Deferring {len(retry_later)} listings with unreadable detail pages")
+
+        # Process each user: filter first, then limit per source
         total_sent = 0
+        overflow_apartments = []  # Track apartments that matched but weren't sent due to limit
+
         for user_id in user_ids:
             config = get_user_config(user_id)
             if not config.get("active", True):
                 continue
 
-            matched_count = sum(1 for ap in to_send if matches(ap, config))
-            logger.info(f"User {user_id}: {matched_count}/{len(to_send)} apartments match filters")
+            # First: filter apartments that match this user's criteria
+            matching = [ap for ap in apartments_to_process if matches(ap, config)]
+            logger.info(f"User {user_id}: {len(matching)}/{len(apartments_to_process)} apartments match filters")
+
+            if not matching:
+                continue
+
+            # Then: limit to MAX_LISTINGS_PER_SOURCE per source
+            source_counts = {}
+            to_send = []
+            user_overflow = []
+            for ap in matching:
+                source_name = ap.get("source", "unknown")
+                current_count = source_counts.get(source_name, 0)
+                if current_count >= MAX_LISTINGS_PER_SOURCE:
+                    user_overflow.append(ap)
+                    continue
+                to_send.append(ap)
+                source_counts[source_name] = current_count + 1
+
+            # Track overflow (only from first user to avoid duplicates)
+            if user_id == user_ids[0]:
+                overflow_apartments = user_overflow
+
+            logger.info(f"  Sending {len(to_send)} apartments (limited to {MAX_LISTINGS_PER_SOURCE}/source)")
+            if user_overflow:
+                logger.info(f"  Queuing {len(user_overflow)} overflow apartments for next run")
 
             for ap in to_send:
-                if matches(ap, config):
-                    logger.info(f"  Sending to {user_id}: {ap['url']}")
-                    try:
-                        send_message(TOKEN, user_id, ap)
-                        total_sent += 1
-                    except Exception as e:
-                        logger.error(f"Failed to send to {user_id}: {e}")
+                logger.info(f"    -> {ap['url']}")
+                try:
+                    send_message(TOKEN, user_id, ap)
+                    total_sent += 1
+                except Exception as e:
+                    logger.error(f"Failed to send to {user_id}: {e}")
 
-        if queue:
-            logger.info(f"{len(queue)} apartments queued for next hour")
-
-        # Save updated sent set and queue
+        # Save updated sent set and queue overflow + deferred listings for next run
         save_sent(sent)
-        save_queue(queue)
+        save_queue(overflow_apartments + retry_later)
+        logger.info(f"Saved {len(overflow_apartments) + len(retry_later)} apartments to queue")
 
-        logger.info(f"Sent {total_sent} notifications, {len(queue)} in queue")
+        logger.info(f"Sent {total_sent} total notifications")
         logger.info("=" * 50)
         return 0
 

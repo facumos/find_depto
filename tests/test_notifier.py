@@ -49,7 +49,6 @@ class TestSendMessage:
         assert payload["chat_id"] == "123456"
         assert "500.000" in payload["text"]
         assert "80.000" in payload["text"]
-        assert "2 ambientes" in payload["text"]
         assert sample_apartment["url"] in payload["text"]
 
     @patch('notifier.requests.post')

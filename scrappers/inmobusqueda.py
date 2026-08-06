@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.inmobusqueda.com.ar"
 # Search in La Plata casco urbano, filtered to listings published in the last 15 days
-SEARCH_BASE = "https://www.inmobusqueda.com.ar/departamento-alquiler-la-plata-casco-urbano"
+SEARCH_BASE = "https://www.inmobusqueda.com.ar/cochera-alquiler-la-plata-casco-urbano"
 SEARCH_PARAMS = "?publicado=5"  # publicado=5 = last 15 days
 
 HEADERS = {
@@ -99,23 +99,87 @@ def parse_expensas(text):
     return None
 
 
-def extract_address(text):
-    """Extract address from listing text."""
+def parse_m2(text):
+    """
+    Parse surface area (m2) from text.
+    Looks for patterns like '45 m²', '45m2', '45 m2', '45 mts'
+    """
     if not text:
-        return ""
+        return None
 
-    # Look for street patterns like "40 e/ 14 y 15" or "calle 7 y 45"
     patterns = [
-        r'(\d{1,2}\s*(?:e/|entre)\s*\d{1,2}\s*y\s*\d{1,2})',
-        r'(\d{1,2}\s*y\s*\d{1,2})',
-        r'(calle\s*\d{1,2}[^,]*)',
-        r'(av\.?\s*\d{1,2}[^,]*)',
+        r'(\d+)\s*m[²2]',           # 45 m², 45m2, 45 m2
+        r'(\d+)\s*mts?\.?(?:\s|$)',  # 45 mts, 45 mt
+        r'(\d+)\s*metros?',          # 45 metros
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, text, re.I)
+        match = re.search(pattern, text.lower())
         if match:
-            return match.group(1).strip()[:60]
+            try:
+                m2 = int(match.group(1))
+                if 10 <= m2 <= 500:
+                    return m2
+            except ValueError:
+                pass
+
+    return None
+
+
+def extract_address(text):
+    """
+    Extract address from listing text.
+
+    Handles La Plata style addresses like:
+    - "3 Nº 246 E/ 36 y 37" -> "3 Nº 246 E/ 36 y 37"
+    - "60 N° 422" -> "60 N° 422"
+    - "40 e/ 14 y 15" -> "40 e/ 14 y 15"
+    - "calle 7 y 45" -> "calle 7 y 45"
+    """
+    if not text:
+        return ""
+
+    # Normalize common variations
+    normalized = text.replace('°', '°').replace('º', '°').replace('Nº', 'N°').replace('nº', 'n°')
+
+    # Patterns ordered from most specific to least specific
+    patterns = [
+        # Street with entre calles + door number at end
+        # "53 e/ 4 y 5 400", "60 entre 4 y 5 1234"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3}\s+\d{3,4})',
+
+        # Full address: street + N°/number + entre calles (requires N°/Nro/N/n indicator)
+        # "3 Nº 246 E/ 36 y 37", "60 N° 422 e/ 4 y 5", "60 n422 e/ 4 y 5"
+        r'(\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with number and optional entre calles (requires N°/Nro/N/n indicator)
+        # "3 Nº 246", "60 N° 422", "calle 7 N° 123", "60 n422"
+        r'((?:calle\s*)?\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4}(?:\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})?)',
+
+        # Street with entre calles (no door number)
+        # "40 e/ 14 y 15", "60 entre 4 y 5"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street slash format: "60/ 4 y 5" means calle 60 entre 4 y 5
+        r'(\d{1,3}\s*/\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Two streets intersection: "7 y 45", "60 y 7"
+        r'(\d{1,3}\s+y\s+\d{1,3})',
+
+        # Calle or Avenida with number
+        r'((?:calle|av\.?|avenida)\s*\d{1,3}[^,\n]{0,30})',
+
+        # Diagonal streets (common in La Plata)
+        r'(diagonal\s*\d{1,3}[^,\n]{0,30})',
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, normalized, re.I)
+        if match:
+            result = match.group(1).strip()
+            # Clean up and limit length
+            result = re.sub(r'\s+', ' ', result)  # normalize spaces
+            return result[:80]
 
     return ""
 
@@ -176,8 +240,13 @@ def scrape_inmobusqueda(max_pages=1, delay=2):
                         full_url = BASE_URL + full_url
 
                     # Extract listing ID for deduplication
-                    id_match = re.search(r'id=(\d+)', full_url)
-                    listing_id = id_match.group(1) if id_match else full_url
+                    # Supports: id=519452 or ficha-519452
+                    id_match = re.search(r'(?:id=|ficha-)(\d+)', full_url)
+                    if id_match:
+                        listing_id = id_match.group(1)
+                    else:
+                        logger.warning(f"Could not extract ID from Inmobusqueda URL: {full_url}")
+                        continue  # Skip listings without valid ID
 
                     # Get price and expensas from price element
                     price_elem = card.select_one('.resultadoPrecio')
@@ -187,7 +256,7 @@ def scrape_inmobusqueda(max_pages=1, delay=2):
                     if price is None:
                         continue
 
-                    # Get full text for parsing rooms and address
+                    # Get full text for parsing rooms, m2 and address
                     card_text = card.get_text(' ', strip=True)
 
                     # Parse rooms
@@ -195,6 +264,9 @@ def scrape_inmobusqueda(max_pages=1, delay=2):
 
                     # Use expensas from price element if available, otherwise try to parse from card text
                     expensas = expensas_from_price if expensas_from_price else parse_expensas(card_text)
+
+                    # Parse m2
+                    m2 = parse_m2(card_text)
 
                     # Extract address
                     address = extract_address(card_text)
@@ -204,6 +276,7 @@ def scrape_inmobusqueda(max_pages=1, delay=2):
                         "price": price,
                         "rooms": rooms,
                         "expensas": expensas,
+                        "m2": m2,
                         "address": address,
                         "url": full_url,
                         "source": "inmobusqueda"

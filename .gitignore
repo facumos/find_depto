@@ -26,3 +26,9 @@ user_configs.json
 # OS
 .DS_Store
 Thumbs.db
+
+# Runtime state / logs
+queue.json
+cron_job.log
+bot.log
+.claude/

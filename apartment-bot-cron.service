@@ -1,0 +1,13 @@
+[Unit]
+Description=Apartment Bot Cron Job
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/fmos/Documents/00_Coding/apartment_bot
+ExecStart=/home/fmos/Documents/00_Coding/apartment_bot/.venv/bin/python cron_job.py
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

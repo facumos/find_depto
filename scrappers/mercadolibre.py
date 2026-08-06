@@ -7,8 +7,8 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://inmuebles.mercadolibre.com.ar"
 # Order by most recent (_OrderId_BEGINS*DESC) to get newest listings first
-SEARCH_BASE = "https://inmuebles.mercadolibre.com.ar/departamentos/alquiler/la-plata_OrderId_BEGINS*DESC"
-
+# Use "bsas-gba-sur/la-plata" to exclude "mar-del-plata"
+SEARCH_BASE = "https://inmuebles.mercadolibre.com.ar/cocheras/alquiler/bsas-gba-sur/la-plata_OrderId_BEGINS*DESC"
 
 def parse_price(text):
     """Parse price from text like '$ 450.000' or '450000'. Returns None for USD prices."""
@@ -57,6 +57,83 @@ def parse_expensas(text):
     return None
 
 
+def parse_m2(text):
+    """
+    Parse surface area (m2) from text.
+    Looks for patterns like '45 m²', '45m2', '45 m2', '45 mts'
+    """
+    patterns = [
+        r'(\d+)\s*m[²2]',           # 45 m², 45m2, 45 m2
+        r'(\d+)\s*mts?\.?(?:\s|$)',  # 45 mts, 45 mt
+        r'(\d+)\s*metros?',          # 45 metros
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, text.lower())
+        if match:
+            try:
+                m2 = int(match.group(1))
+                if 10 <= m2 <= 500:
+                    return m2
+            except ValueError:
+                pass
+
+    return None
+
+
+def extract_address(text):
+    """
+    Extract address from listing text.
+
+    Handles La Plata style addresses like:
+    - "60 n422" -> "60 n422"
+    - "3 Nº 246 E/ 36 y 37" -> "3 Nº 246 E/ 36 y 37"
+    - "40 e/ 14 y 15" -> "40 e/ 14 y 15"
+    """
+    if not text:
+        return ""
+
+    # Normalize common variations
+    normalized = text.replace('°', '°').replace('º', '°').replace('Nº', 'N°').replace('nº', 'n°')
+
+    # Patterns ordered from most specific to least specific
+    patterns = [
+        # Street with entre calles + door number at end
+        # "53 e/ 4 y 5 400", "60 entre 4 y 5 1234"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3}\s+\d{3,4})',
+
+        # Full address with entre calles (requires N°/N/n indicator): "3 Nº 246 E/ 36 y 37"
+        r'(\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with door number: "60 n422", "60 N° 422", "calle 7 N° 123"
+        r'((?:calle\s*)?\d{1,3}\s*(?:N°|n°|N|n|Nro\.?|nro\.?)\s*\d{1,4})',
+
+        # Street slash format: "60/ 4 y 5"
+        r'(\d{1,3}\s*/\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Street with entre calles: "40 e/ 14 y 15"
+        r'(\d{1,3}\s*(?:e/|entre)\s*\d{1,3}\s*y\s*\d{1,3})',
+
+        # Two streets intersection: "7 y 45"
+        r'(\d{1,3}\s+y\s+\d{1,3})',
+
+        # Calle or Avenida with number
+        r'((?:calle|av\.?|avenida)\s*\d{1,3}[^,\n]{0,30})',
+
+        # Diagonal streets
+        r'(diagonal\s*\d{1,3}[^,\n]{0,30})',
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, normalized, re.I)
+        if match:
+            result = match.group(1).strip()
+            result = re.sub(r'\s+', ' ', result)
+            return result[:80]
+
+    return ""
+
+
 def _scrape_mercadolibre_sync(max_pages, delay):
     """
     Internal sync function that runs in the Playwright thread.
@@ -101,7 +178,7 @@ def _scrape_mercadolibre_sync(max_pages, delay):
                 for card in cards:
                     try:
                         # Get link
-                        link_elem = card.query_selector('a[href*="departamento"]') or card.query_selector('a')
+                        link_elem = card.query_selector('a[href*="cochera"]') or card.query_selector('a')
                         if not link_elem:
                             continue
 
@@ -110,8 +187,12 @@ def _scrape_mercadolibre_sync(max_pages, delay):
                             continue
 
                         # Extract MLA ID for deduplication (URL contains tracking params that change)
-                        mla_match = re.search(r'(MLA-\d+)', full_url)
-                        listing_id = mla_match.group(1) if mla_match else full_url
+                        mla_match = re.search(r'(MLA-?\d+)', full_url)
+                        if mla_match:
+                            listing_id = mla_match.group(1)
+                        else:
+                            logger.warning(f"Could not extract MLA ID from: {full_url}")
+                            continue  # Skip listings without valid ID
 
                         # Get price - try multiple selectors
                         price_elem = card.query_selector('.andes-money-amount__fraction')
@@ -125,24 +206,40 @@ def _scrape_mercadolibre_sync(max_pages, delay):
                         if price is None:
                             continue
 
-                        # Get rooms from attributes
-                        rooms = None
+                        # Get rooms and m2 from card text
                         card_text = card.inner_text()
                         rooms = parse_rooms(card_text)
 
                         # Get expensas (usually not in card, but try)
                         expensas = parse_expensas(card_text)
 
+                        # Get m2
+                        m2 = parse_m2(card_text)
+
                         # Get address/location
                         address = ""
                         location_elem = card.query_selector('.poly-component__location, .ui-search-item__location, [class*="location"]')
                         if location_elem:
                             address = location_elem.inner_text().strip()
+
+                        # If no address from selector or address looks incomplete, try extraction
+                        if not address or len(address) < 5:
+                            address = extract_address(card_text)
+                        elif not re.search(r'\d{1,3}\s*(?:y|/|e/|entre|N°|n°)', address):
+                            # Address doesn't have typical La Plata street pattern, try extraction
+                            extracted = extract_address(card_text)
+                            if extracted:
+                                address = extracted
+
+                        # Fallback: try line by line
                         if not address:
-                            # Try to find La Plata or street patterns in card text
                             for line in card_text.split('\n'):
                                 line = line.strip()
-                                if 'la plata' in line.lower() or re.search(r'\b\d{1,2}\b.*\b\d{1,2}\b', line):
+                                extracted = extract_address(line)
+                                if extracted:
+                                    address = extracted
+                                    break
+                                elif 'la plata' in line.lower():
                                     address = line
                                     break
 
@@ -151,6 +248,7 @@ def _scrape_mercadolibre_sync(max_pages, delay):
                             "price": price,
                             "rooms": rooms,
                             "expensas": expensas,
+                            "m2": m2,
                             "address": address,
                             "url": full_url,
                             "source": "mercadolibre"
