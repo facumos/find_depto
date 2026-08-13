@@ -109,14 +109,19 @@ def check_env_variables():
         fail("TELEGRAM_BOT_TOKEN not set")
         all_ok = False
 
-    # Check for hardcoded token in main.py (security issue)
-    try:
-        with open("main.py", "r") as f:
-            content = f.read()
-            if "8515341054:AAG" in content:
-                warn("Hardcoded token found in main.py - consider removing fallback")
-    except:
-        pass
+    # Check for any hardcoded Telegram token in the source (security issue)
+    import glob
+    import re
+
+    token_re = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}")
+    for path in glob.glob("*.py") + glob.glob("scrappers/*.py"):
+        try:
+            with open(path, "r") as f:
+                if token_re.search(f.read()):
+                    warn(f"Hardcoded bot token found in {path} - remove it and revoke the token")
+                    all_ok = False
+        except OSError:
+            pass
 
     return all_ok
 

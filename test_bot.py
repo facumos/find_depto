@@ -20,8 +20,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "8515341054:AAGLbPYICYimfzknKl5MaC8QdmfwvevCaXs")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "1416589926")
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+if not TOKEN or not CHAT_ID:
+    raise SystemExit("Faltan TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID. Definilos en .env.")
 
 CRITERIA = {
     "max_price": 600000,
