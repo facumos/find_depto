@@ -1,7 +1,13 @@
+import os
 import requests
 import json
+from dotenv import load_dotenv
 
-TOKEN = "8515341054:AAGLbPYICYimfzknKl5MaC8QdmfwvevCaXs"
+load_dotenv()
+
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+if not TOKEN:
+    raise SystemExit("Falta TELEGRAM_BOT_TOKEN. Definilo en .env (no lo hardcodees).")
 
 print("="*60)
 print("🔍 FINDING YOUR TELEGRAM CHAT ID")

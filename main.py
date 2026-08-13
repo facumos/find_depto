@@ -34,7 +34,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Configuration
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "8515341054:AAGLbPYICYimfzknKl5MaC8QdmfwvevCaXs")
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+if not TOKEN:
+    raise SystemExit("Falta TELEGRAM_BOT_TOKEN. Definilo en .env (no lo hardcodees).")
 
 # Conversation states
 CHOOSING, SET_MAX_PRICE, SET_MIN_ROOMS, SET_MAX_EXPENSAS = range(4)
